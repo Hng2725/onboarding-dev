@@ -17,6 +17,12 @@ export const AI_GENERATION_LIMITS = {
   pollIntervalMs: 3_000,
   maxPollMs: 15 * 60_000,
   pumpLeaseMs: 90_000,
+  /** One browser tab owns a template job's session this long without a heartbeat. */
+  sessionLeaseMs: 60_000,
+  /** The owning tab renews its session this often. */
+  sessionHeartbeatMs: 20_000,
+  /** A tab that only views a session another tab owns re-reads the job this often. */
+  sessionViewerRefreshMs: 15_000,
   maxClaimsPerVerificationCall: 20,
   normalModuleRange: { min: 4, max: 8 },
   advancedModuleRange: { min: 5, max: 8 },

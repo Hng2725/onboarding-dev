@@ -39,6 +39,7 @@ const ordersQuote = aiSource.sections![0].text;
 const supportQuote = 'Contact the support desk when an order fails to submit correctly.';
 const sectionQuotes: Readonly<Record<string, string>> = { 'source-1#s1': ordersQuote, 'source-2#s1': supportQuote };
 const FALLBACK_WARNING = 'Bài học được dựng trực tiếp từ tài liệu nguồn, nên rà soát cách diễn đạt.';
+const FALLBACK_QUESTION_WARNING = 'Câu hỏi được tạo tự động theo mẫu vì dịch vụ AI không phản hồi, nên cho AI viết lại.';
 
 /** Four covered modules: module 3 is grounded only in source-2, the others in source-1. */
 function plan(sections: readonly (readonly string[])[] = [['source-1#s1'], ['source-1#s1'], ['source-2#s1'], ['source-1#s1']]) {
@@ -51,8 +52,8 @@ function plan(sections: readonly (readonly string[])[] = [['source-1#s1'], ['sou
   };
 }
 
-async function autopilotJob(operationId: string, sections?: readonly (readonly string[])[]) {
-  const store = new MemoryOnboardingStore();
+async function autopilotJob(operationId: string, sections?: readonly (readonly string[])[], storeOptions: { readonly liveHost?: boolean } = {}) {
+  const store = new MemoryOnboardingStore(undefined, storeOptions);
   await seedAiSource(store);
   await store.create(admin.roomId, 'onboarding_sources', {
     sourceId: 'source-2', kind: 'document', fileName: 'support.md', checksum: 'checksum-2', systemName: 'Order System', status: 'ready',
@@ -64,10 +65,11 @@ async function autopilotJob(operationId: string, sections?: readonly (readonly s
     result: { systemSummary: { purpose: 'Orders', modules: [], sourceRefs: [{ sectionId: 'source-1#s1', quote: ordersQuote }] }, glossary: [], features: [], flags: [] },
     operationId: 'inventory-autopilot', createdBy: admin.userId, createdAt: '2026-10-29T00:00:00.000Z', updatedAt: '2026-10-29T00:00:00.000Z',
   });
-  const service = createAiJobService(store, { now: () => '2026-10-29T01:00:00.000Z' });
+  let clock = Date.parse('2026-10-29T01:00:00.000Z');
+  const service = createAiJobService(store, { now: () => new Date(clock).toISOString() });
   const started = await service.startJob(admin, { kind: 'template', inventoryJobId: 'inventory-autopilot', templateKind: 'normal', operationId });
   const job = await completePlan(service, admin, started, plan(sections), workerId);
-  return { store, service, job };
+  return { store, service, job, advance: (ms: number) => { clock += ms; } };
 }
 
 function lessonOutput(run: AiModuleDraftRun): string {
@@ -231,9 +233,89 @@ describe('AI template autopilot', () => {
     expect(step).toMatchObject({ kind: 'done' });
     const recovered = step!.job.moduleRuns!.find((run) => run.outline.moduleLocalId === first.outline.moduleLocalId)!;
     expect(recovered).toMatchObject({ questionState: 'approved', questionProvenance: 'fallback' });
+    // Template questions are a last resort: the Admin is told to have AI rewrite them.
+    expect(recovered.questionFlags!.filter((flag) => flag.message === FALLBACK_QUESTION_WARNING)).toEqual([{
+      type: 'low_quality_source', severity: 'warning', message: FALLBACK_QUESTION_WARNING,
+      questionForAdmin: 'Bấm "AI viết lại" ở tab Câu hỏi để AI soạn lại khi dịch vụ AI ổn định.', location: { moduleLocalId: first.outline.moduleLocalId }, evidence: [],
+    }]);
     expect(audit(step!.job).filter((entry) => entry.target === 'questions' && entry.moduleLocalId === first.outline.moduleLocalId)).toEqual([
       expect.objectContaining({ provenance: 'fallback', approvedBy: 'autopilot' }),
     ]);
+  });
+
+  it('retries a crashed Sandbox worker once before handing failed questions to the client recovery', async () => {
+    const { service, job, advance } = await autopilotJob('autopilot-worker-crash');
+    await service.approveOutline(admin, { jobId: job.jobId, expectedRevision: job.outline!.revision });
+    await pump(service, job.jobId, valid, 1);
+    const moduleLocalId = job.moduleRuns!.find((run) => run.outline.order === 0)!.outline.moduleLocalId;
+    const runOf = (current: AiJobRecord) => current.moduleRuns!.find((run) => run.outline.moduleLocalId === moduleLocalId)!;
+    const questionCall = (current: AiJobRecord) => current.calls.filter((call) => call.moduleLocalId === moduleLocalId && call.moduleTarget === 'questions').at(-1)!;
+    /** Claims the next question call, as the client pump does, and reports a crashed Sandbox worker. */
+    const crash = async () => {
+      const step = await service.nextStep(admin, { jobId: job.jobId, workerId });
+      if (step.kind !== 'ai_call' || step.moduleTarget !== 'questions') throw new Error('Expected a question call, got ' + step.kind);
+      return service.reportAiFailure(admin, {
+        jobId: job.jobId, workerId, callId: step.callId, kind: 'failed', provider: 'sandbox', message: 'Worker exited with code 1', providerErrorCode: 'worker_failed',
+      });
+    };
+
+    const first = await crash();
+    expect(questionCall(first)).toMatchObject({ retryKind: 'transient', status: 'pending' });
+    expect(runOf(first)).toMatchObject({ questionState: 'drafting', transientRetries: 1 });
+    expect(runOf(first).nextRetryAt).toBe('2026-10-29T01:00:03.000Z');
+
+    advance(3_000);
+    const second = await crash();
+    expect(runOf(second).questionState).toBe('failed');
+  });
+
+  it('leaves a lesson that Sandbox could not write to the client recovery instead of the source fallback', async () => {
+    const { service, job, advance } = await autopilotJob('autopilot-lesson-crash');
+    await service.approveOutline(admin, { jobId: job.jobId, expectedRevision: job.outline!.revision });
+    const runOf = (current: AiJobRecord) => current.moduleRuns!.find((item) => item.outline.order === 0)!;
+    const crash = async (provider: 'sandbox' | 'native_chat') => {
+      const step = await service.nextStep(admin, { jobId: job.jobId, workerId });
+      if (step.kind !== 'ai_call' || step.moduleTarget !== 'lesson') throw new Error('Expected a lesson call, got ' + step.kind);
+      return service.reportAiFailure(admin, {
+        jobId: job.jobId, workerId, callId: step.callId, kind: 'failed', provider, message: 'Worker exited with code 1', providerErrorCode: 'WORKER_FAILED',
+      });
+    };
+
+    const first = await crash('sandbox');
+    expect(runOf(first).lessonProvenance).toBeUndefined();
+    expect(first.calls.at(-1)).toMatchObject({ moduleTarget: 'lesson', retryKind: 'transient', status: 'pending' });
+
+    advance(3_000);
+    const second = await crash('sandbox');
+    expect(runOf(second)).toMatchObject({ lessonState: 'failed' });
+    expect(runOf(second).lessonProvenance).toBeUndefined();
+    // Autopilot stops for the client: it retries on Native or applies the source fallback.
+    await expect(service.nextStep(admin, { jobId: job.jobId, workerId })).resolves.toMatchObject({ kind: 'awaiting_admin' });
+
+    // The Native retry: a fresh lesson version whose own failure falls back to the source text.
+    await service.retryModule(admin, { jobId: job.jobId, moduleLocalId: runOf(second).outline.moduleLocalId, target: 'lesson', expectedVersion: runOf(second).lessonVersion });
+    const native = await crash('native_chat');
+    expect(native.calls.at(-1)).toMatchObject({ moduleTarget: 'lesson', retryKind: 'transient', status: 'pending' });
+    advance(3_000);
+    const fellBack = await crash('native_chat');
+    expect(runOf(fellBack)).toMatchObject({ lessonState: 'fallback_review', lessonProvenance: 'fallback' });
+  });
+
+  it('applies the source fallback to a lesson Sandbox could not write when the client asks for it', async () => {
+    const { service, job, advance } = await autopilotJob('autopilot-lesson-source-fallback');
+    await service.approveOutline(admin, { jobId: job.jobId, expectedRevision: job.outline!.revision });
+    for (let attempt = 0; attempt < 2; attempt += 1) {
+      const step = await service.nextStep(admin, { jobId: job.jobId, workerId });
+      if (step.kind !== 'ai_call') throw new Error('Expected a lesson call.');
+      await service.reportAiFailure(admin, { jobId: job.jobId, workerId, callId: step.callId, kind: 'failed', provider: 'sandbox', providerErrorCode: 'worker_failed' });
+      advance(3_000);
+    }
+    const failed = (await service.getJob(admin, job.jobId)).moduleRuns!.find((item) => item.outline.order === 0)!;
+    expect(failed.lessonState).toBe('failed');
+    await service.useSourceFallback(admin, { jobId: job.jobId, moduleLocalId: failed.outline.moduleLocalId, expectedVersion: failed.lessonVersion });
+    const { step } = await pump(service, job.jobId);
+    expect(step).toMatchObject({ kind: 'done' });
+    expect(step!.job.moduleRuns!.find((item) => item.outline.order === 0)).toMatchObject({ lessonState: 'approved', lessonProvenance: 'fallback' });
   });
 
   it('only pauses a running job', async () => {
@@ -321,16 +403,31 @@ describe('autopilot next_step cost', () => {
     expect(create).not.toHaveBeenCalled();
   });
 
-  it('materializes again when the completed job lost its template', async () => {
-    const { store, service, job } = await autopilotJob('autopilot-done-missing');
+  it('materializes again under a fresh template ID when the completed job lost its template', async () => {
+    // The live host keeps a soft-deleted record's unique key: reusing templateId@version would fail.
+    const { store, service, job } = await autopilotJob('autopilot-done-missing', undefined, { liveHost: true });
     await service.approveOutline(admin, { jobId: job.jobId, expectedRevision: job.outline!.revision });
     const first = (await pump(service, job.jobId)).step!.job;
     const result = first.result as { templateId: string; version: number };
-    await createTemplateService(store).deleteDraft(admin, result.templateId, result.version);
+    const templates = createTemplateService(store);
+    await templates.deleteDraft(admin, result.templateId, result.version);
     const create = vi.spyOn(store, 'create');
     const again = await service.nextStep(admin, { jobId: job.jobId, workerId });
     expect(again).toMatchObject({ kind: 'done' });
     expect(create.mock.calls.some(([, collection]) => collection === 'onboarding_templates')).toBe(true);
+    const rebuilt = again.job.result as { templateId: string; version: number };
+    expect(rebuilt.templateId).not.toBe(result.templateId);
+    await expect(templates.getAdminDetail(admin, rebuilt.templateId, rebuilt.version)).resolves.toMatchObject({ status: 'draft', jobId: job.jobId });
+
+    // A later pass keeps the rebuilt draft instead of minting yet another ID.
+    const stable = await service.nextStep(admin, { jobId: job.jobId, workerId });
+    expect(stable.job.result).toEqual(rebuilt);
+
+    // Losing the rebuilt draft too still yields a working, distinct ID.
+    await templates.deleteDraft(admin, rebuilt.templateId, rebuilt.version);
+    const third = await service.nextStep(admin, { jobId: job.jobId, workerId });
+    const thirdResult = third.job.result as { templateId: string };
+    expect([result.templateId, rebuilt.templateId]).not.toContain(thirdResult.templateId);
   });
 
   it('reads each job source once per next_step', async () => {

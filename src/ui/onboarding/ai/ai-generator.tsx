@@ -51,8 +51,15 @@ import {
 } from './ai-pump';
 import { pumpWithInventoryRecovery } from './inventory-recovery';
 import {
+  SESSION_TAKEN_OVER_TEXT,
+  SESSION_TAKEOVER_LABEL,
+  SESSION_VIEW_ONLY_TEXT,
+  useAiJobSession,
+  withSessionToken,
+} from './ai-session';
+import {
   choosePumpProvider,
-  pumpWithQuestionRecovery,
+  pumpWithModuleRecovery,
   shouldBoundNativeQuestionPoll,
 } from './question-recovery';
 import { AiReview } from './ai-review';
@@ -99,7 +106,8 @@ import type { FlagResolutionAction } from './flag-panel';
 
 class ModuleReviewPending extends Error {}
 
-const QUESTION_RECOVERY_NATIVE_TIMEOUT_MS = 90_000;
+/** Live Native question calls took 57–100 s (31/10/2026); 90 s cut several of them off. */
+const QUESTION_RECOVERY_NATIVE_TIMEOUT_MS = 180_000;
 
 /** A generation run stops after this many consecutive pump passes that changed nothing. */
 const MAX_IDLE_GENERATION_PASSES = 2;
@@ -843,7 +851,7 @@ export function aiPublishProgressText(progress: AiPublishFileProgress): string {
   return `${progress.templateTitle} · ${modulePrefix}${action[progress.stage]}`;
 }
 export function AiGeneratorPage({
-  api,
+  api: rawApi,
   canGenerateWithAi,
   initialTemplate,
   onClose,
@@ -858,6 +866,14 @@ export function AiGeneratorPage({
   const app = usePrivosApp();
   const context = usePrivosContext();
   const { roomId } = context;
+  /** This modal's session token: only the tab that owns a job's session may pump or edit it. */
+  const [sessionToken] = useState(() => crypto.randomUUID());
+  const sessionTakenRef = useRef<(jobId: string) => void>(() => undefined);
+  /** Every job call of this modal goes through here, so each one carries the session token. */
+  const api = useMemo(
+    () => withSessionToken(rawApi, sessionToken, (jobId) => sessionTakenRef.current(jobId)),
+    [rawApi, sessionToken],
+  );
   const aiChatReadCapability = resolveHostCapability(context.effectiveScopes, 'sandbox:ai-chat');
   const aiChatWriteCapability = resolveHostCapability(context.effectiveScopes, 'sandbox:ai-chat:write');
   const nativeFallbackAvailable = aiChatReadCapability.resolved
@@ -945,6 +961,16 @@ export function AiGeneratorPage({
   }, [roomId, userId]);
   const activeTemplateRun = templateRuns.find((run) => run.kind === selectedTemplateKind) ?? templateRuns.find((run) => !run.review) ?? templateRuns[0];
   const templateJob = activeTemplateRun?.job ?? null;
+  const session = useAiJobSession({
+    api: rawApi,
+    sessionToken,
+    jobId: canGenerateWithAi ? templateJob?.jobId ?? null : null,
+    onReadOnly: stopDriving,
+    onViewerJob: followOwner,
+  });
+  sessionTakenRef.current = session.markTaken;
+  /** Another tab owns this job's session: this one only views it until Tiếp quản. */
+  const sessionLocked = session.readOnly !== null;
   const activeReviewRun = templateRuns[activeReviewIndex];
   const review = activeReviewRun?.review ?? null;
   const activeSettings: AiTemplateSettings = activeReviewRun?.settings ?? {
@@ -1273,6 +1299,46 @@ export function AiGeneratorPage({
     setRetryStatus(null);
   }
 
+  /**
+   * Another tab owns the job's session: stop driving it at once. Like a pause, this supersedes the
+   * run (so nothing is retried or reported) and aborts the pump; a dispatched AI attempt is never
+   * cancelled, the owner adopts it.
+   */
+  function stopDriving() {
+    generationRunRef.current += 1;
+    abortRef.current?.abort();
+    cancelTransientRetries();
+    setWaitStatus(null);
+    setStalled(false);
+  }
+
+  /** While view-only: show the owner's progress, and its draft once the job completes. */
+  function followOwner(job: AiJobRecord) {
+    const wasCompleted = templateRuns.some((run) => run.job?.jobId === job.jobId && run.job.status === 'completed');
+    recordJob(job);
+    if (job.status === 'completed' && !wasCompleted) void openCompletedModuleReview(job).catch(() => undefined);
+  }
+
+  /** Banner Tiếp quản: own the session again and carry on as a freshly opened owner would. */
+  async function takeOverSession() {
+    const jobId = templateJob?.jobId;
+    if (!jobId) return;
+    setNotice(null);
+    try {
+      // Pick up where the other tab left off; a failed read keeps the last view.
+      const latest = await readJob(jobId).catch(() => null);
+      if (latest) recordJob(latest);
+      // Once owned, the reopen-resume pumps a running job again, exactly as on restore.
+      autoPumpedJobRef.current = null;
+      await session.takeover();
+      // A plan left mid-way by the old owner: the Admin took over to carry on, not to click Tiếp tục.
+      const current = latest ?? templateJob;
+      if (current?.status === 'running' && current.planPending && !outlineApprovedFor(current)) void resumeModuleJob(current);
+    } catch (caught) {
+      setNotice({ message: generationErrorMessage(caught), tone: 'error' });
+    }
+  }
+
   /** Retries a code-less failure after 2 s, 5 s and 10 s while `active`; the footer says so meanwhile. */
   function retryTransient<T>(
     run: () => Promise<T>,
@@ -1472,11 +1538,11 @@ export function AiGeneratorPage({
     if (!roomId) throw new Error('Không xác định được room để chạy AI.');
     // Read now, not from the render that started this run: a pump outlives many renders.
     const nativeBlocked = () => Boolean(selectBlockingNativeCleanup(roomJobsRef.current, userId));
-    return pumpWithQuestionRecovery({
+    return pumpWithModuleRecovery({
       initialJob: job,
       initialPreferNative: preferNative,
-      nativeAvailable: nativeFallbackAvailable && !nativeBlocked(),
-      pumpOnce: async (current, usePreferredNative, recoveringModuleLocalId) => {
+      nativeAvailable: () => nativeFallbackAvailable && !nativeBlocked(),
+      pumpOnce: async (current, usePreferredNative, recovering) => {
         abortRef.current?.abort();
         const controller = new AbortController();
         abortRef.current = controller;
@@ -1504,13 +1570,13 @@ export function AiGeneratorPage({
           onProgress: (next) => { setWaitStatus(null); recordJob(next); },
           onWait: (waiting) => observeWhileWaiting(waiting, controller.signal),
           ...(bounded ? { maxIdleWaitMs: GENERATION_STALL_MS } : {}),
-          // Only a Native questions call gets the 90 s bound, never a lesson pumped by the same loop.
+          // Only a Native questions call gets the 180 s bound, never a lesson pumped by the same loop.
           ...(boundedQuestionRecovery ? { questionPollMs: QUESTION_RECOVERY_NATIVE_TIMEOUT_MS } : {}),
-          // The Native retry covers that module's questions (busy/transient successors included);
-          // the next lesson goes back to the normal provider and deadline.
-          ...(useNative && usePreferredNative && recoveringModuleLocalId
+          // The Native retry covers that module's lesson or questions (busy/transient successors
+          // included); anything else goes back to the normal provider and deadline.
+          ...(useNative && usePreferredNative && recovering
             && current.kind === 'template' && current.pipelineVersion === 'module_v2'
-            ? { questionRecoveryOf: { moduleLocalId: recoveringModuleLocalId } } : {}),
+            ? { recoveryOf: recovering } : {}),
         });
       },
       runAction: async (action, args) => {
@@ -1754,10 +1820,10 @@ export function AiGeneratorPage({
       current.find((run) => run.kind === kind) ?? { kind, job: null, review: null }));
   }
 
-  async function resumeModuleJob() {
-    if (!templateJob) return;
+  async function resumeModuleJob(from: AiJobRecord | null = templateJob) {
+    if (!from) return;
     setOperation('analyze'); setNotice(null);
-    try { const job = await pump(templateJob); setTemplateJob(job); await openCompletedModuleReview(job); }
+    try { const job = await pump(from); setTemplateJob(job); await openCompletedModuleReview(job); }
     catch (caught) { if (!isAbortError(caught)) setNotice({ message: generationErrorMessage(caught), tone: 'error' }); }
     finally { setOperation(null); }
   }
@@ -1828,6 +1894,10 @@ export function AiGeneratorPage({
 
   function rewriteModuleLesson(moduleLocalId: string, expectedVersion: number) {
     void updateModuleThroughJob('retry_module', { moduleLocalId, target: 'lesson', expectedVersion });
+  }
+
+  function rewriteModuleQuestions(moduleLocalId: string, expectedVersion: number) {
+    void updateModuleThroughJob('retry_module', { moduleLocalId, target: 'questions', expectedVersion });
   }
 
   /**
@@ -2347,13 +2417,13 @@ export function AiGeneratorPage({
   const requestHasErrors = Object.keys(requestErrors).length > 0;
   const outlineApproved = outlineApprovedFor(templateJob);
   const publishing = publishTargets.some((target) => PUBLISHING_PHASES.has(target.phase));
-  /** True while closing the modal would interrupt AI work; closing then asks first. */
-  const aiWorking = operation === 'analyze' || operation === 'approve' || operation === 'publish' || operation === 'saveDraft' || operation === 'upload'
+  /** True while closing the modal would interrupt AI work; closing then asks first. A view-only tab interrupts nothing. */
+  const aiWorking = !sessionLocked && (operation === 'analyze' || operation === 'approve' || operation === 'publish' || operation === 'saveDraft' || operation === 'upload'
     || (inventoryJob?.status === 'running' && inventoryRecoveryAbortRef.current !== null)
     || Boolean(templateJob?.planPending)
     || (templateJob?.autoApprove === true && templateJob.status === 'running' && outlineApproved)
     || pausing
-    || publishing;
+    || publishing);
 
   function requestClose() {
     if (aiWorking) setCloseConfirmOpen(true);
@@ -2377,7 +2447,7 @@ export function AiGeneratorPage({
   }, []);
 
   // Reopen-resume: an approved, running module job continues by itself once AI tạo nội dung is open.
-  const autoResumeJobId = canGenerateWithAi && !restoring && !resetting && !pausing && operation === null && step === 2
+  const autoResumeJobId = canGenerateWithAi && !sessionLocked && !restoring && !resetting && !pausing && operation === null && step === 2
     && templateJob?.pipelineVersion === 'module_v2' && templateJob.status === 'running' && outlineApproved
     // A job that was never upgraded would stop at every draft; it waits for the banner's Thử lại.
     && templateJob.autoApprove === true
@@ -2534,6 +2604,8 @@ export function AiGeneratorPage({
   }
   // An automatic retry keeps the step in its working state and only says so in the footer.
   if (retryStatus) hint = retryStatus;
+  // A view-only tab changes nothing; only AI tạo nội dung's Xem lại template (navigation) stays.
+  if (primary && sessionLocked && step !== 2) primary = { ...primary, disabled: true };
   // The whole job can be cancelled while it reads or plans; a supplement read is not worth losing the outline for.
   const progressCancellable = step === 1 && progressJob?.status === 'running'
     && (!showOutline || (Boolean(coverageJob?.planPending) && !readingSupplement));
@@ -2563,6 +2635,14 @@ export function AiGeneratorPage({
         </header>
         <InlineNotice notice={notice} className="ai-generator-notice" onDismiss={() => setNotice(null)} />
         <div className="ai-generator-body">
+          {canGenerateWithAi && sessionLocked && (
+            <div className="ai-generating-banner warn ai-session-banner" role="alert">
+              <span>{session.readOnly === 'taken' ? SESSION_TAKEN_OVER_TEXT : SESSION_VIEW_ONLY_TEXT}</span>
+              <button className="button button-primary button-sm" type="button" disabled={session.takingOver} onClick={() => void takeOverSession()}>
+                {session.takingOver && <LoadingOutlined spin aria-hidden="true" />}{SESSION_TAKEOVER_LABEL}
+              </button>
+            </div>
+          )}
           {restoreError && (
             <div className="ai-generating-banner error ai-restore-error" role="alert">
               <span>{restoreError}</span>
@@ -2633,7 +2713,7 @@ export function AiGeneratorPage({
                       usableSectionIds={usableSectionIds}
                       sourceCatalog={coverageCatalog ?? []}
                       sourceNames={sourceNames}
-                      busy={busy || restoring || resetting}
+                      busy={busy || restoring || resetting || sessionLocked}
                       initialPickerModuleId={outlineFocusModuleId}
                       onEdit={(edits) => void moduleAction('update_outline', { expectedRevision: coverageJob.outline!.revision, edits })}
                       onUploadFor={supplementFromFile}
@@ -2668,7 +2748,7 @@ export function AiGeneratorPage({
               waitStatus={generationStalled || generationBanner ? null : waitStatus}
               stalled={generationStalled}
               error={generationBanner}
-              busy={busy || pausing || restoring || resetting}
+              busy={busy || pausing || restoring || resetting || sessionLocked}
               onRetryModule={retryStuckModule}
               onRetry={retryGeneration}
             />
@@ -2706,12 +2786,13 @@ export function AiGeneratorPage({
                   job={reviewJob}
                   review={review}
                   updating={reviewUpdating}
-                  busy={busy || pausing || restoring || resetting}
+                  busy={busy || pausing || restoring || resetting || sessionLocked}
                   settings={activeSettings}
                   onSettings={updateActiveSettings}
                   onSaveLesson={saveModuleLesson}
                   onSaveQuestions={saveModuleQuestions}
                   onRewrite={rewriteModuleLesson}
+                  onRewriteQuestions={rewriteModuleQuestions}
                   onResolveFlag={(flag, action, note, index) => void resolveFlag(flag, action, note, index)}
                   sourceNames={sourceNames}
                   stalled={generationStalled}
@@ -2725,7 +2806,7 @@ export function AiGeneratorPage({
                   <AiReview
                     api={api}
                     review={review}
-                    busy={busy}
+                    busy={busy || sessionLocked}
                     onUpdated={(ops) => void updateReview(ops)}
                     onResolve={(flag, action, note, index) => void resolveFlag(flag, action, note, index)}
                   />
@@ -2744,7 +2825,7 @@ export function AiGeneratorPage({
             <div className="ai-generator-footer-start">
               {/* Reset lives on step 0 only; later steps go back first. */}
               {!initialTemplate && step === 0 && (
-                <button className="button button-danger-ghost" type="button" disabled={busy || resetting || restoring} onClick={() => setResetConfirmOpen(true)}>
+                <button className="button button-danger-ghost" type="button" disabled={busy || resetting || restoring || sessionLocked} onClick={() => setResetConfirmOpen(true)}>
                   <DeleteOutlined aria-hidden="true" /> Xóa phiên
                 </button>
               )}
@@ -2753,7 +2834,7 @@ export function AiGeneratorPage({
                 <button
                   className="button button-ghost"
                   type="button"
-                  disabled={pausing || resetting || restoring}
+                  disabled={pausing || resetting || restoring || sessionLocked}
                   onClick={() => void pauseAndEditOutline()}
                 ><PauseCircleOutlined aria-hidden="true" /> Tạm dừng & sửa lộ trình</button>
               )}
@@ -2770,7 +2851,7 @@ export function AiGeneratorPage({
                 <button
                   className="button button-ghost"
                   type="button"
-                  disabled={pausing || resetting || restoring || operation === 'publish' || operation === 'saveDraft' || operation === 'save' || publishing}
+                  disabled={pausing || resetting || restoring || operation === 'publish' || operation === 'saveDraft' || operation === 'save' || publishing || sessionLocked}
                   onClick={backToCoverage}
                 >← Về độ phủ</button>
               )}
@@ -2778,7 +2859,7 @@ export function AiGeneratorPage({
                 <button
                   className="button button-ghost"
                   type="button"
-                  disabled={cancelling}
+                  disabled={cancelling || sessionLocked}
                   onClick={() => void cancelJob(progressJob.jobId, progressJob.kind === 'inventory' ? setInventoryJob : setTemplateJob)}
                 >Hủy job</button>
               )}

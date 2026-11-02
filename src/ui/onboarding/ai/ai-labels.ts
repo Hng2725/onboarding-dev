@@ -81,6 +81,7 @@ const ERROR_MESSAGES: Readonly<Record<string, string>> = {
   JOB_CALL_MISMATCH: 'Lượt gọi AI không còn khớp. Hãy thử lại.',
   COVERAGE_INCOMPLETE: 'Còn module chưa đủ tài liệu.',
   AI_PUMP_STALLED: 'AI đã chờ quá lâu mà chưa làm tiếp được. Hãy bấm Thử lại.',
+  SESSION_TAKEN: 'Phiên tạo template này đang được mở ở tab hoặc máy khác.',
 };
 
 export const TOOL_CALL_TIMEOUT_MESSAGE = 'Máy chủ phản hồi chậm. Hãy bấm Thử lại.';

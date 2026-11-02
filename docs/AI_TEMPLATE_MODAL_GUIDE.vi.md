@@ -172,11 +172,11 @@ Khi một yêu cầu tới máy chủ không có phản hồi kịp (ví dụ `t
 #### Sandbox và Native AI Chat hoạt động thế nào?
 
 - **Sandbox** là nhà cung cấp chính.
-- Nếu Sandbox thật sự bị lỗi worker, ví dụ `worker_failed` hoặc `Worker exited with code 1`, app có thể tự thử lại **một lần** bằng **Native AI Chat** nếu đủ quyền.
+- Nếu Sandbox bị lỗi worker, ví dụ `worker_failed` hoặc `Worker exited with code 1`, máy chủ coi đó là lỗi tạm thời và **tự gửi lại 1 lần** (sau khoảng 3 giây). Nếu vẫn lỗi, app thử thêm **một lần** bằng **Native AI Chat** nếu đủ quyền — áp dụng cho cả bài học và câu hỏi. Chỉ khi Native cũng lỗi (hoặc không có quyền Native), app mới dùng bản dự phòng.
 - App không tự chuyển Native cho mọi loại lỗi. Lỗi quyền, dữ liệu đầu vào, đầu ra không hợp lệ hoặc thao tác hủy cần được xử lý theo đúng nguyên nhân.
 - Sau một lần Native thất bại, app dừng để tránh lặp vô hạn và hiển thị **Chi tiết lỗi kỹ thuật** (bước, nhà cung cấp, mã lỗi, thông báo).
 - Nếu một tiến trình Native cũ chưa được xác nhận đã dừng, app chặn việc tạo thêm tiến trình Native mới. Admin có thể bấm **Kiểm tra lại trạng thái**.
-- Nếu tạo bài học hoặc câu hỏi vẫn thất bại, app dùng bản dự phòng dựng trực tiếp từ đoạn nguồn có dẫn chứng (module hiển thị là dự phòng). Admin kiểm tra kỹ ở Bước 4 hoặc dùng **AI viết lại**.
+- Nếu tạo bài học hoặc câu hỏi vẫn thất bại, app dùng bản dự phòng dựng trực tiếp từ đoạn nguồn có dẫn chứng. Module đó có cảnh báo “Bài học được dựng trực tiếp từ tài liệu nguồn…” hoặc “Câu hỏi được tạo tự động theo mẫu…”. Câu hỏi mẫu chỉ hỏi kiểu “Thông tin sau có được nêu trong bài học không?”, nên Admin hãy bấm **AI viết lại** ở tab **Câu hỏi** (Bước 4) khi dịch vụ AI ổn định để giữ nguyên bài học.
 
 ### Bước 4 — Xem lại & xuất bản
 
@@ -195,7 +195,8 @@ Mọi chỉnh sửa đi qua job của lượt chạy, nên nội dung luôn nh�
 
 - **Chỉnh sửa bài học**, sau đó **Lưu bài học**. Vì câu hỏi phải khớp bài học, app hỏi xác nhận: *câu hỏi của module này sẽ được AI tạo lại cho khớp bài học mới*. Sau khi lưu, **câu hỏi của module đó được tạo lại**.
 - **Chỉnh sửa câu hỏi** (thêm, sửa, xóa; sửa đáp án và giải thích) rồi **Lưu câu hỏi**. Mỗi module cần từ 3 đến 5 câu.
-- **AI viết lại**: AI viết lại cả bài học và câu hỏi của module đó. App cảnh báo vì chỉnh sửa tay trước đó sẽ bị thay thế.
+- **AI viết lại** ở tab **Bài học**: AI viết lại cả bài học và câu hỏi của module đó. App cảnh báo vì chỉnh sửa tay trước đó sẽ bị thay thế.
+- **AI viết lại** ở tab **Câu hỏi**: AI chỉ soạn lại câu hỏi từ bài học hiện tại, bài học được giữ nguyên. Dùng nút này khi bài học đã tốt mà câu hỏi là câu hỏi mẫu.
 - Trong lúc cập nhật, màn hình hiển thị “Đang cập nhật…” và giữ nguyên nội dung cũ.
 
 #### Cờ kiểm chứng
@@ -264,6 +265,14 @@ Sau khi **Lưu template** thành công, hoặc chỉ khi template đã được 
 
 **Xóa phiên** không xóa template đã xuất bản. Hộp xác nhận “Xóa dữ liệu tạo template?” được hiển thị trước khi app thực hiện.
 
+### Mở cùng phiên ở hai tab
+
+Một phiên tạo template chỉ có **một tab làm chủ** tại một thời điểm (tab đó bơm AI và nhận mọi chỉnh sửa). Mở cùng phiên ở tab hoặc máy khác (kể cả Admin khác) thì tab sau **chỉ xem**:
+
+- Thanh thông báo “Phiên này đang mở ở tab hoặc máy khác. Bạn chỉ xem được.” hiện trên cùng; các nút làm thay đổi phiên (Tạo template, Tạm dừng, Chỉnh sửa, AI viết lại, chỉnh độ phủ, Lưu/Xuất bản, Hủy job, Xóa phiên) bị khóa. Tab chỉ xem tự cập nhật tiến độ khoảng 15 giây một lần.
+- Bấm **Tiếp quản** để chuyển quyền làm chủ sang tab này: tab mới tiếp tục đúng chỗ phiên đang dừng (job đang chạy được bơm tiếp), còn tab cũ chuyển sang chỉ xem với thông báo “Phiên đã được tiếp quản ở tab khác.” và không ghi gì thêm.
+- Đóng tab làm chủ sẽ nhả phiên; nếu tab bị tắt đột ngột, phiên tự hết hạn sau khoảng 1 phút. Tab chỉ xem không tự giành phiên — bấm **Tiếp quản** khi muốn làm tiếp.
+
 ## 7. Cách xử lý các tình huống thường gặp
 
 ### Không bấm được “Phân tích tài liệu” ở Bước 1
@@ -291,7 +300,7 @@ Sau khi **Lưu template** thành công, hoặc chỉ khi template đã được 
 ### Một module báo lỗi ở Bước 3
 
 - Bấm **Thử lại** ở module đó (hoặc ở thông báo chung).
-- Xem **Chi tiết lỗi kỹ thuật**; nếu Sandbox lỗi `worker_failed`, app có thể tự thử Native một lần.
+- Xem **Chi tiết lỗi kỹ thuật**; nếu Sandbox lỗi `worker_failed`, máy chủ đã tự gửi lại 1 lần và app đã thử Native một lần trước khi báo lỗi.
 
 ### Hiện “Máy chủ phản hồi chậm, đang thử lại… (n/3)”
 

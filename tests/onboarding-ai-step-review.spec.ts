@@ -143,6 +143,7 @@ describe('AiStepReview', () => {
       onSaveLesson: vi.fn(),
       onSaveQuestions: vi.fn(),
       onRewrite: vi.fn(),
+      onRewriteQuestions: vi.fn(),
       onResolveFlag: vi.fn(),
       sourceNames: new Map([['handbook', 'Sổ tay.pdf']]),
       ...overrides,
@@ -242,6 +243,17 @@ describe('AiStepReview', () => {
     act(() => button(view.root, 'Viết lại').props.onClick());
     expect(props.onRewrite).toHaveBeenCalledTimes(1);
     expect(props.onRewrite).toHaveBeenCalledWith('m0', 2);
+  });
+
+  it('asks AI to rewrite only the questions from the Câu hỏi tab, keeping the lesson', () => {
+    const { view, props } = renderReview();
+    act(() => button(view.root, 'Câu hỏi (5)').props.onClick());
+    act(() => button(view.root, 'AI viết lại').props.onClick());
+    expect(props.onRewriteQuestions).not.toHaveBeenCalled();
+    expect(text(view.root)).toContain('AI sẽ soạn lại câu hỏi của module này từ bài học hiện tại. Bài học được giữ nguyên.');
+    act(() => button(view.root, 'Viết lại').props.onClick());
+    expect(props.onRewriteQuestions).toHaveBeenCalledWith('m0', 4);
+    expect(props.onRewrite).not.toHaveBeenCalled();
   });
 
   it('keeps the module content on screen with Đang cập nhật… while updating', () => {
@@ -627,12 +639,12 @@ describe('Xem lại & xuất bản in the generator', () => {
     const view = await renderPage(api);
     act(() => button(view.root, 'AI viết lại').props.onClick());
     await act(async () => { button(view.root, 'Viết lại').props.onClick(); });
-    expect(api.adminAi).toHaveBeenCalledWith('retry_module', { jobId: 'template-1', moduleLocalId: 'm0', target: 'lesson', expectedVersion: 2 });
+    expect(api.adminAi).toHaveBeenCalledWith('retry_module', { jobId: 'template-1', moduleLocalId: 'm0', target: 'lesson', expectedVersion: 2, sessionToken: expect.any(String) });
     expect(activeStep(view)).toBe('Xem lại & xuất bản');
     expect(text(view.root)).toContain('AI chưa viết được bài học.');
     await act(async () => { button(view.root, 'Thử lại').props.onClick(); });
     expect(api.adminAi).toHaveBeenLastCalledWith('next_step', expect.anything());
-    expect(api.adminAi).toHaveBeenCalledWith('retry_module', { jobId: 'template-1', moduleLocalId: 'm0', target: 'lesson', expectedVersion: 3 });
+    expect(api.adminAi).toHaveBeenCalledWith('retry_module', { jobId: 'template-1', moduleLocalId: 'm0', target: 'lesson', expectedVersion: 3, sessionToken: expect.any(String) });
   });
 
   it('pauses a running job before returning to Kiểm tra độ phủ', async () => {
@@ -647,7 +659,7 @@ describe('Xem lại & xuất bản in the generator', () => {
     act(() => button(view.root, 'AI viết lại').props.onClick());
     await act(async () => { button(view.root, 'Viết lại').props.onClick(); });
     await act(async () => { button(footer(view), '← Về độ phủ').props.onClick(); });
-    expect(api.adminAi).toHaveBeenCalledWith('pause_autopilot', { jobId: 'template-1' });
+    expect(api.adminAi).toHaveBeenCalledWith('pause_autopilot', { jobId: 'template-1', sessionToken: expect.any(String) });
     expect(activeStep(view)).toBe('Kiểm tra độ phủ');
   });
 

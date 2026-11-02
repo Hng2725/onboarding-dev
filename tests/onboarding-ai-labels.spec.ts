@@ -23,6 +23,10 @@ describe('ai labels', () => {
     expect(vietnameseErrorMessage(Object.assign(new Error('Only draft or published AI templates can be edited.'), { code: 'TEMPLATE_INVALID' }))).toBe(message);
     expect(vietnameseErrorMessage(Object.assign(new Error('Only a draft can be published.'), { code: 'TEMPLATE_CONFLICT' }))).toBe(message);
   });
+  it('explains a session another tab owns in Vietnamese, whatever the server wrote', () => {
+    expect(vietnameseErrorMessage(Object.assign(new Error('Session owned elsewhere.'), { code: 'SESSION_TAKEN' })))
+      .toBe('Phiên tạo template này đang được mở ở tab hoặc máy khác.');
+  });
   it('explains an SDK tool-call timeout as a slow server', () => {
     expect(vietnameseErrorMessage(new Error('tools/call timeout'))).toBe('Máy chủ phản hồi chậm. Hãy bấm Thử lại.');
   });

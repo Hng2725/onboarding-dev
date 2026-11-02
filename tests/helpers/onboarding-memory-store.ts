@@ -13,7 +13,15 @@ export class MemoryOnboardingStore implements OnboardingStore {
   private sequence = 0;
   private readonly rows = new Map<string, Map<string, StoreRecord>>();
 
-  constructor(private readonly maxPageSize?: number) {}
+  /**
+   * `liveHost` emulates the live PrivOS host as verified on 31/10/2026: `mcpapp.db.update`
+   * ignores `expectedUpdatedAt` (every update is last-writer-wins), and a soft-deleted record
+   * keeps occupying its unique key (re-creating that key fails like E11000).
+   */
+  constructor(
+    private readonly maxPageSize?: number,
+    private readonly options: { readonly liveHost?: boolean } = {},
+  ) {}
 
   private table(roomId: string, collection: string): Map<string, StoreRecord> {
     const tableKey = JSON.stringify([roomId, collection]);
@@ -35,7 +43,7 @@ export class MemoryOnboardingStore implements OnboardingStore {
       if (values.some((value) => value === undefined || value === null)) continue;
       const duplicate = [...this.table(roomId, collection).values()].some((row) =>
         row.id !== excludedId
-        && !row.deletedAt
+        && (this.options.liveHost || !row.deletedAt)
         && fields.every((fieldName) => row[fieldName] === candidate[fieldName]));
       if (duplicate) {
         throw new Error(`unique index violation: ${uniqueIndex.name}`);
@@ -96,7 +104,7 @@ export class MemoryOnboardingStore implements OnboardingStore {
   ): Promise<T> {
     const current = this.table(roomId, collection).get(id);
     if (!current) throw new Error('missing record');
-    if (options?.expectedUpdatedAt !== undefined && current.updatedAt !== options.expectedUpdatedAt) {
+    if (!this.options.liveHost && options?.expectedUpdatedAt !== undefined && current.updatedAt !== options.expectedUpdatedAt) {
       throw Object.assign(new Error('Atomic update conflict'), { code: 'OPERATION_CONFLICT' });
     }
     // The real store sends `data` as JSON, so undefined fields are dropped rather than cleared.

@@ -340,7 +340,10 @@ const CLEARED_ERROR = { errorCode: '', errorMessage: '' } as const;
 const CLEARED_WAIT = { nextRetryAt: new Date(0).toISOString(), providerWaitStartedAt: new Date(0).toISOString(), providerWaitAttempts: 0 } as const;
 const MAX_PROVIDER_WAIT_MS = 120_000;
 const PROVIDER_RETRY_MS = 3_000;
-const TRANSIENT_PROVIDER_ERROR = /(?:TRANSIENT|UNAVAILABLE|OVERLOADED|RATE_LIMIT|SERVER_ERROR)/;
+// Sandbox reports a crashed worker as lowercase `worker_failed`: an infrastructure fault, not bad output.
+const TRANSIENT_PROVIDER_ERROR = /(?:TRANSIENT|UNAVAILABLE|OVERLOADED|RATE_LIMIT|SERVER_ERROR|WORKER_FAILED)/i;
+/** Delay before each automatic retry of a module call after a transient provider failure. */
+const MODULE_TRANSIENT_RETRY_MS = [3_000] as const;
 const PLAN_PENDING_MESSAGE = 'AI đang lập lộ trình, vui lòng chờ.';
 const CATALOG_FAILED_NOTE = 'AI chưa tìm được đoạn phù hợp. Hãy tải tài liệu bổ sung hoặc chọn đoạn thủ công.';
 const SUPPLEMENT_CALL = /^supplement-(\d+)-b(\d+)/;
@@ -353,9 +356,16 @@ const MODULE_NOT_FOUND = 'Không tìm thấy module.';
 const AI_CALL_ACTIVE = 'AI đang xử lý, vui lòng chờ.';
 const FALLBACK_LESSON_WARNING = 'Bài học được dựng trực tiếp từ tài liệu nguồn, nên rà soát cách diễn đạt.';
 
+const FALLBACK_QUESTION_WARNING = 'Câu hỏi được tạo tự động theo mẫu vì dịch vụ AI không phản hồi, nên cho AI viết lại.';
+
 /** Added once to a fallback lesson that autopilot approves, so the Admin rereads its wording. */
 function fallbackLessonFlag(moduleLocalId: string): GeneratedFlag {
   return { type: 'low_quality_source', severity: 'warning', message: FALLBACK_LESSON_WARNING, questionForAdmin: 'Kiểm tra và chỉnh câu chữ nếu cần.', location: { moduleLocalId }, evidence: [] };
+}
+
+/** Added once to template questions that autopilot approves, so the Admin has AI rewrite them. */
+function fallbackQuestionFlag(moduleLocalId: string): GeneratedFlag {
+  return { type: 'low_quality_source', severity: 'warning', message: FALLBACK_QUESTION_WARNING, questionForAdmin: 'Bấm "AI viết lại" ở tab Câu hỏi để AI soạn lại khi dịch vụ AI ổn định.', location: { moduleLocalId }, evidence: [] };
 }
 
 /**
@@ -2001,6 +2011,8 @@ export function createAiJobService(
             const validation = validateModuleQuestionOutput({ questions: approved.questionDraft, flags: approved.questionFlags ?? [] }, { ...input, lesson: run.lessonDraft!, lessonVersion: run.lessonVersion, lessonProvenance: run.lessonProvenance }, true);
             if (validation.ok) {
               next = approved;
+              const flags = next.questionFlags ?? [];
+              if (next.questionProvenance === 'fallback' && !flags.some((flag) => flag.message === FALLBACK_QUESTION_WARNING)) next = { ...next, questionFlags: [...flags, fallbackQuestionFlag(run.outline.moduleLocalId)] };
               audits.push(moduleAuditEntry(next, questionAudit(next), AUTOPILOT_APPROVER));
             }
           }
@@ -2025,8 +2037,9 @@ export function createAiJobService(
   }
   /**
    * Autopilot order: one call at a time, module by module in `order`; a module's questions are
-   * queued as soon as its own lesson is approved. Failed questions are left for the client's
-   * recovery (Native retry, then `use_question_fallback`), whose draft is approved on the next pass.
+   * queued as soon as its own lesson is approved. Failed questions, and lessons Sandbox could not
+   * write, are left for the client's recovery (Native retry, then `use_question_fallback` or
+   * `use_source_fallback`), whose draft is approved on the next pass.
    */
   async function autopilotModuleStep(actor: OnboardingActor, initial: AiJobDbRecord, workerId: string): Promise<AiJobNextStep> {
     let row = await autoApproveRuns(actor, initial);
@@ -2038,7 +2051,7 @@ export function createAiJobService(
     let call = row.calls.find((item) => item.status === 'pending' || item.status === 'dispatched');
     if (!call) {
       const active = row.moduleRuns!.filter((item) => !item.outline.tombstoned).sort((a, b) => a.outline.order - b.outline.order);
-      if (active.some((run) => run.questionState === 'failed')) return { kind: 'awaiting_admin', job: jobFrom(row, actor.roomId) };
+      if (active.some((run) => run.questionState === 'failed' || run.lessonState === 'failed')) return { kind: 'awaiting_admin', job: jobFrom(row, actor.roomId) };
       if (await autopilotLacksSources(actor, row)) {
         // Never draft a fallback from nothing: the Admin supplements or removes the module first.
         row = await updateJob(actor, row, { outlineApprovedRevision: 0, ...leaseAfterChanges(row.calls) });
@@ -2683,11 +2696,17 @@ export function createAiJobService(
       }
       if (row.pipelineVersion === 'module_v2' && row.kind === 'template') {
         const run = moduleForCall(row, current);
-        const transient = !isBusy && input.kind === 'failed' && (run.transientRetries ?? 0) < 1
+        const retriesUsed = run.transientRetries ?? 0;
+        const transient = !isBusy && input.kind === 'failed' && retriesUsed < MODULE_TRANSIENT_RETRY_MS.length
           && TRANSIENT_PROVIDER_ERROR.test(providerErrorCode ?? '');
+        // A lesson Sandbox could not write is left to the client, which retries it on Native
+        // before the source fallback; a lesson Native could not write falls back right away.
+        const sandboxLesson = current.moduleTarget === 'lesson' && (input.provider ?? current.provider) === 'sandbox'
+          && (input.kind === 'failed' || input.kind === 'timeout');
         const next = canWait ? { ...run, providerWaitStartedAt: waitStartedAt, nextRetryAt }
-          : transient ? { ...clearRunWait(run), transientRetries: (run.transientRetries ?? 0) + 1, nextRetryAt: new Date(Date.parse(now()) + PROVIDER_RETRY_MS).toISOString() }
-            : current.moduleTarget === 'lesson' ? await fallbackRun(actor, row, run) : { ...clearRunWait(run), questionState: 'failed' as const };
+          : transient ? { ...clearRunWait(run), transientRetries: retriesUsed + 1, nextRetryAt: new Date(Date.parse(now()) + MODULE_TRANSIENT_RETRY_MS[retriesUsed]).toISOString() }
+            : sandboxLesson ? { ...clearRunWait(run), lessonState: 'failed' as const }
+              : current.moduleTarget === 'lesson' ? await fallbackRun(actor, row, run) : { ...clearRunWait(run), questionState: 'failed' as const };
         const updated = await updateJob(actor, row, {
           calls: canWait || transient ? enqueueModuleSuccessor(calls, retryCall(row, current, canWait ? 'project_busy' : 'transient')) : calls,
           moduleRuns: replaceRun(row, next), ...RELEASED_LEASE,

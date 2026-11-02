@@ -3,10 +3,11 @@ import { describe, expect, it, vi } from 'vitest';
 import type { AiJobRecord, AiModuleDraftRun, AiProvider, TemplateOutlineModule } from '../src/onboarding/contracts';
 import {
   choosePumpProvider,
-  planQuestionRecovery,
-  pumpWithQuestionRecovery,
+  planModuleRecovery,
+  pumpWithModuleRecovery,
   shouldBoundNativeQuestionPoll,
   shouldUseNativeForPump,
+  type ModuleRecoveryScope,
 } from '../src/ui/onboarding/ai/question-recovery';
 
 const outline: TemplateOutlineModule = {
@@ -90,37 +91,115 @@ describe('question recovery planning', () => {
   it('uses the fallback for a failed questions call that never reached a provider', () => {
     const base = job({ provider: 'sandbox' });
     const unsent = { ...base, calls: base.calls.map(({ provider: _provider, attemptRef: _attempt, ...call }) => call) };
-    expect(planQuestionRecovery(unsent, true)).toEqual({
-      kind: 'use_fallback', moduleLocalId: outline.moduleLocalId, expectedVersion: 1,
+    expect(planModuleRecovery(unsent, true)).toEqual({
+      kind: 'use_fallback', target: 'questions', moduleLocalId: outline.moduleLocalId, expectedVersion: 1,
     });
   });
 
   it('retries a failed Sandbox question once with Native when available', () => {
-    expect(planQuestionRecovery(job({ provider: 'sandbox' }), true)).toEqual({
-      kind: 'retry_native', moduleLocalId: outline.moduleLocalId, expectedVersion: 1,
+    expect(planModuleRecovery(job({ provider: 'sandbox' }), true)).toEqual({
+      kind: 'retry_native', target: 'questions', moduleLocalId: outline.moduleLocalId, expectedVersion: 1,
     });
   });
 
   it('uses fallback after Native failure or immediately when Native is unavailable', () => {
-    expect(planQuestionRecovery(job({ provider: 'native_chat' }), true)).toEqual({
-      kind: 'use_fallback', moduleLocalId: outline.moduleLocalId, expectedVersion: 1,
+    expect(planModuleRecovery(job({ provider: 'native_chat' }), true)).toEqual({
+      kind: 'use_fallback', target: 'questions', moduleLocalId: outline.moduleLocalId, expectedVersion: 1,
     });
-    expect(planQuestionRecovery(job({ provider: 'sandbox' }), false)).toEqual({
-      kind: 'use_fallback', moduleLocalId: outline.moduleLocalId, expectedVersion: 1,
+    expect(planModuleRecovery(job({ provider: 'sandbox' }), false)).toEqual({
+      kind: 'use_fallback', target: 'questions', moduleLocalId: outline.moduleLocalId, expectedVersion: 1,
     });
   });
 
   it('ignores unrelated, completed, stale-version, lesson, and source-free failures', () => {
-    expect(planQuestionRecovery(job({ provider: 'sandbox', state: 'approved' }), true)).toBeNull();
-    expect(planQuestionRecovery(job({ provider: 'sandbox', callModuleId: 'other' }), true)).toBeNull();
-    expect(planQuestionRecovery(job({ provider: 'sandbox', callVersion: 0 }), true)).toBeNull();
-    expect(planQuestionRecovery(job({ provider: 'sandbox', target: 'lesson' }), true)).toBeNull();
-    expect(planQuestionRecovery(job({ provider: 'sandbox', sourced: false }), true)).toBeNull();
+    expect(planModuleRecovery(job({ provider: 'sandbox', state: 'approved' }), true)).toBeNull();
+    expect(planModuleRecovery(job({ provider: 'sandbox', callModuleId: 'other' }), true)).toBeNull();
+    expect(planModuleRecovery(job({ provider: 'sandbox', callVersion: 0 }), true)).toBeNull();
+    expect(planModuleRecovery(job({ provider: 'sandbox', target: 'lesson' }), true)).toBeNull();
+    expect(planModuleRecovery(job({ provider: 'sandbox', sourced: false }), true)).toBeNull();
   });
 
   it('uses persisted Native history after reload instead of retrying Native again', () => {
     const persisted = job({ provider: 'native_chat' });
-    expect(planQuestionRecovery(structuredClone(persisted), true)?.kind).toBe('use_fallback');
+    expect(planModuleRecovery(structuredClone(persisted), true)?.kind).toBe('use_fallback');
+  });
+});
+
+/** A module whose lesson Sandbox (or Native) could not write; its questions never started. */
+function lessonFailedJob(provider: AiProvider | undefined, lessonVersion = 1): AiJobRecord {
+  const base = job();
+  return {
+    ...base,
+    calls: [{
+      callId: 'lesson-1', stage: 'B', operationId: 'job:lesson-1', status: 'failed',
+      ...(provider ? { provider, attemptRef: provider === 'native_chat' ? 'native-chat:s:m' : 'sandbox-attempt' } : {}),
+      moduleLocalId: outline.moduleLocalId, moduleTarget: 'lesson', moduleVersion: lessonVersion,
+    }],
+    moduleRuns: [{
+      outline, outlineRevision: 1, lessonState: 'failed', lessonVersion, questionState: 'blocked', questionVersion: 0,
+    }],
+  };
+}
+
+describe('lesson recovery planning', () => {
+  it('retries a lesson Sandbox could not write once with Native, else uses the source fallback', () => {
+    expect(planModuleRecovery(lessonFailedJob('sandbox'), true)).toEqual({
+      kind: 'retry_native', target: 'lesson', moduleLocalId: outline.moduleLocalId, expectedVersion: 1,
+    });
+    expect(planModuleRecovery(lessonFailedJob('sandbox'), false)).toEqual({
+      kind: 'use_fallback', target: 'lesson', moduleLocalId: outline.moduleLocalId, expectedVersion: 1,
+    });
+    expect(planModuleRecovery(lessonFailedJob('native_chat'), true)).toEqual({
+      kind: 'use_fallback', target: 'lesson', moduleLocalId: outline.moduleLocalId, expectedVersion: 1,
+    });
+    expect(planModuleRecovery(lessonFailedJob(undefined), true)?.kind).toBe('use_fallback');
+  });
+
+  it('ignores a failed lesson call from an older lesson version', () => {
+    const stale = lessonFailedJob('sandbox', 1);
+    expect(planModuleRecovery({ ...stale, moduleRuns: [{ ...stale.moduleRuns![0], lessonVersion: 2 }] }, true)).toBeNull();
+  });
+});
+
+describe('bounded lesson recovery orchestration', () => {
+  it('retries the lesson on Native scoped to that module and keeps the AI lesson it writes', async () => {
+    const sandboxFailed = lessonFailedJob('sandbox');
+    const nativeQueued = { ...sandboxFailed, moduleRuns: [{ ...sandboxFailed.moduleRuns![0], lessonState: 'queued' as const, lessonVersion: 2 }] };
+    const written = { ...nativeQueued, calls: [], moduleRuns: [run('queued', 1)] };
+    const pumpOnce = vi.fn(async (_job: AiJobRecord, preferNative: boolean, _recovering?: ModuleRecoveryScope) => preferNative ? written : sandboxFailed);
+    const runAction = vi.fn(async () => ({ job: nativeQueued }));
+
+    const result = await pumpWithModuleRecovery({
+      initialJob: sandboxFailed, nativeAvailable: true, initialPreferNative: false, pumpOnce, runAction,
+    });
+
+    expect(result).toBe(written);
+    expect(pumpOnce.mock.calls.map((call) => [call[1], call[2]])).toEqual([
+      [false, undefined], [true, { moduleLocalId: outline.moduleLocalId, target: 'lesson' }],
+    ]);
+    expect(runAction.mock.calls).toEqual([['retry_module', { moduleLocalId: outline.moduleLocalId, target: 'lesson', expectedVersion: 1 }]]);
+  });
+
+  it('reads Native availability when it decides, not when the pump started', async () => {
+    // Native was still awaiting cleanup proof when the pump started and was free once Sandbox failed.
+    let nativeFree = false;
+    const sandboxFailed = lessonFailedJob('sandbox');
+    const pumpOnce = vi.fn(async () => { nativeFree = true; return sandboxFailed; });
+    const runAction = vi.fn(async () => ({ job: { ...sandboxFailed, status: 'completed' as const } }));
+    await pumpWithModuleRecovery({ initialJob: sandboxFailed, nativeAvailable: () => nativeFree, initialPreferNative: false, pumpOnce, runAction });
+    expect(runAction.mock.calls[0][0]).toBe('retry_module');
+
+    const blocked = vi.fn(async () => ({ job: sandboxFailed }));
+    await pumpWithModuleRecovery({ initialJob: sandboxFailed, nativeAvailable: () => false, initialPreferNative: false, pumpOnce: async () => sandboxFailed, runAction: blocked });
+    expect(blocked.mock.calls[0][0]).toBe('use_source_fallback');
+  });
+
+  it('applies the source fallback to the lesson when Native is unavailable', async () => {
+    const sandboxFailed = lessonFailedJob('sandbox');
+    const pumpOnce = vi.fn(async () => sandboxFailed);
+    const runAction = vi.fn(async () => ({ job: sandboxFailed }));
+    await pumpWithModuleRecovery({ initialJob: sandboxFailed, nativeAvailable: false, initialPreferNative: false, pumpOnce, runAction });
+    expect(runAction.mock.calls).toEqual([['use_source_fallback', { moduleLocalId: outline.moduleLocalId, expectedVersion: 1 }]]);
   });
 });
 
@@ -131,7 +210,7 @@ describe('bounded question recovery orchestration', () => {
     const nativeFailed = job({ provider: 'native_chat', version: 2, callVersion: 2 });
     const fallbackReady = { ...nativeFailed, moduleRuns: [{ ...run('review_ready', 3), questionProvenance: 'fallback' as const }] };
     const providers: boolean[] = [];
-    const pumpOnce = vi.fn(async (_job: AiJobRecord, preferNative: boolean, _recovering?: string) => {
+    const pumpOnce = vi.fn(async (_job: AiJobRecord, preferNative: boolean, _recovering?: ModuleRecoveryScope) => {
       providers.push(preferNative);
       return preferNative ? nativeFailed : sandboxFailed;
     });
@@ -139,14 +218,14 @@ describe('bounded question recovery orchestration', () => {
       ? { job: nativeQueued }
       : { job: fallbackReady });
 
-    const result = await pumpWithQuestionRecovery({
+    const result = await pumpWithModuleRecovery({
       initialJob: sandboxFailed, nativeAvailable: true, initialPreferNative: false, pumpOnce, runAction,
     });
 
     expect(result).toBe(fallbackReady);
     expect(providers).toEqual([false, true]);
     // Only the Native retry pass is scoped to the module whose questions it recovers.
-    expect(pumpOnce.mock.calls.map((call) => call[2])).toEqual([undefined, outline.moduleLocalId]);
+    expect(pumpOnce.mock.calls.map((call) => call[2])).toEqual([undefined, { moduleLocalId: outline.moduleLocalId, target: 'questions' }]);
     expect(runAction.mock.calls.map(([action]) => action)).toEqual(['retry_module', 'use_question_fallback']);
     expect(runAction).toHaveBeenNthCalledWith(1, 'retry_module', {
       moduleLocalId: outline.moduleLocalId, target: 'questions', expectedVersion: 1,

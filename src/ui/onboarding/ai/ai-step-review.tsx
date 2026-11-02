@@ -13,6 +13,7 @@ import { FlagPanel, type FlagResolutionAction } from './flag-panel';
 export const LESSON_SAVE_CONFIRM = 'Câu hỏi của module này sẽ được AI tạo lại cho khớp bài học mới.';
 export const REVIEW_UPDATING = 'Đang cập nhật…';
 export const REWRITE_CONFIRM = 'AI sẽ viết lại bài học và câu hỏi của module này. Chỉnh sửa tay sẽ bị thay thế.';
+export const REWRITE_QUESTIONS_CONFIRM = 'AI sẽ soạn lại câu hỏi của module này từ bài học hiện tại. Bài học được giữ nguyên.';
 
 /** The server accepts three to five questions per module. */
 const MIN_QUESTIONS = 3;
@@ -31,6 +32,8 @@ export interface AiStepReviewProps {
   onSaveLesson(moduleLocalId: string, lesson: GeneratedModule, expectedVersion: number): void;
   onSaveQuestions(moduleLocalId: string, questions: readonly GeneratedQuestion[], expectedVersion: number): void;
   onRewrite(moduleLocalId: string, expectedVersion: number): void;
+  /** Regenerates only the questions from the approved lesson; `expectedVersion` is the question version. */
+  onRewriteQuestions(moduleLocalId: string, expectedVersion: number): void;
   onResolveFlag: (flag: VerificationFlag, action: FlagResolutionAction, note?: string, index?: number) => void;
   /** sourceId → file name, for citation chips such as "Sổ tay · mục 1". */
   readonly sourceNames?: ReadonlyMap<string, string>;
@@ -79,6 +82,7 @@ export function AiStepReview({
   onSaveLesson,
   onSaveQuestions,
   onRewrite,
+  onRewriteQuestions,
   onResolveFlag,
   sourceNames,
   stalled = false,
@@ -292,11 +296,12 @@ export function AiStepReview({
 
           {!isEditing && confirmingRewrite ? (
             <div className="ai-final-review-confirm" role="alertdialog" aria-label="AI viết lại">
-              <p>{REWRITE_CONFIRM}</p>
+              <p>{tab === 'questions' ? REWRITE_QUESTIONS_CONFIRM : REWRITE_CONFIRM}</p>
               <div>
                 <button className="button button-secondary button-sm" type="button" disabled={locked || drafting} onClick={() => {
                   setConfirmingRewrite(false);
-                  onRewrite(moduleLocalId, run.lessonVersion);
+                  if (tab === 'questions') onRewriteQuestions(moduleLocalId, run.questionVersion);
+                  else onRewrite(moduleLocalId, run.lessonVersion);
                 }}>Viết lại</button>
                 <button className="button button-ghost button-sm" type="button" onClick={() => setConfirmingRewrite(false)}>Hủy</button>
               </div>
@@ -309,7 +314,8 @@ export function AiStepReview({
                 disabled={locked || drafting || (tab === 'questions' && (!lessonApproved || questionDraft.length === 0))}
                 onClick={() => startEditing()}
               ><EditOutlined aria-hidden="true" /> Chỉnh sửa</button>
-              {tab === 'lesson' && (
+              {/* Questions are only rewritten from an approved lesson. */}
+              {(tab === 'lesson' || lessonApproved) && (
                 <button
                   className="button button-accent button-sm"
                   type="button"

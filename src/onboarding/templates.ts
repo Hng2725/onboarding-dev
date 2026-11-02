@@ -16,7 +16,7 @@ import type {
   TemplateStatus,
   VerificationFlag,
 } from './contracts';
-import type { OnboardingStore, StoreRecord } from './store';
+import { isUniqueViolation, type OnboardingStore, type StoreRecord } from './store';
 import { SYSTEM_TEMPLATES, getSystemTemplate } from './system-templates';
 
 export interface TemplateResourceInput {
@@ -134,7 +134,9 @@ export type TemplateServiceErrorCode =
   | 'TEMPLATE_IN_USE'
   | 'TEMPLATE_INVALID'
   | 'TEMPLATE_FLAGS_BLOCKING'
-  | 'TEMPLATE_NOT_PUBLISHED';
+  | 'TEMPLATE_NOT_PUBLISHED'
+  /** The template ID was used before (e.g. by a deleted draft) and can never be created again. */
+  | 'TEMPLATE_ID_TAKEN';
 
 export class TemplateServiceError extends Error {
   readonly code: TemplateServiceErrorCode;
@@ -677,19 +679,25 @@ export function createTemplateService(
         throw new TemplateServiceError('TEMPLATE_CONFLICT', 'The AI template ID conflicts with an existing template.');
       }
     } else {
-      record = await store.create<TemplateDbRecord>(actor.roomId, 'onboarding_templates', {
-        templateId: input.templateId,
-        title: normalized.snapshot.title,
-        description: normalized.snapshot.description,
-        employeeType: normalized.snapshot.employeeType,
-        status: 'draft',
-        version: 1,
-        passingScore: normalized.snapshot.passingScore,
-        maxAttempts: normalized.maxAttempts,
-        createdBy: actor.userId,
-        createdAt: timestamp,
-        updatedAt: timestamp,
-      }, `ai-template:${input.jobId}`);
+      try {
+        record = await store.create<TemplateDbRecord>(actor.roomId, 'onboarding_templates', {
+          templateId: input.templateId,
+          title: normalized.snapshot.title,
+          description: normalized.snapshot.description,
+          employeeType: normalized.snapshot.employeeType,
+          status: 'draft',
+          version: 1,
+          passingScore: normalized.snapshot.passingScore,
+          maxAttempts: normalized.maxAttempts,
+          createdBy: actor.userId,
+          createdAt: timestamp,
+          updatedAt: timestamp,
+          // Per template ID: a rebuilt draft must never replay the deleted draft's create.
+        }, `ai-template:${input.jobId}:${input.templateId}`);
+      } catch (error) {
+        if (isUniqueViolation(error)) throw new TemplateServiceError('TEMPLATE_ID_TAKEN', 'The AI template ID was already used.');
+        throw error;
+      }
       await persistContent(actor.roomId, normalized.snapshot, timestamp);
     }
     await persistAiContent(actor.roomId, { ...input, version: 1 }, timestamp);

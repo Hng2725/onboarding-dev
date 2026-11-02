@@ -95,6 +95,11 @@ function services(): OnboardingServiceBundle {
       cancelJob: vi.fn().mockResolvedValue({ jobId: 'job-1', status: 'cancelled' }),
       recordAttemptCleanup: vi.fn().mockResolvedValue({ jobId: 'job-1', status: 'cancelled' }),
     },
+    aiSessions: {
+      claim: vi.fn().mockResolvedValue({ owner: true, expiresAt: '2026-10-31T02:01:00.000Z' }),
+      release: vi.fn().mockResolvedValue({ released: true }),
+      assertOwner: vi.fn().mockResolvedValue(undefined),
+    },
     aiReview: {
       beginPublication: vi.fn().mockResolvedValue({ batchId: 'batch-1', targets: [] }),
       listIncompletePublications: vi.fn().mockResolvedValue([{ batchId: 'batch-1', targets: [] }]),

@@ -21,6 +21,7 @@ import {
   type ReportAiFailureInput,
   type StartAiJobInput,
 } from './ai/jobs';
+import { SESSION_ENFORCED_ACTIONS, createAiSessionService, type AiSessionService } from './ai/job-session';
 import {
   createAiPublishGuard,
   createAiReviewService,
@@ -63,6 +64,7 @@ const ACTIONS: Readonly<Record<OnboardingDataToolName, readonly string[]>> = {
     'start_job', 'list_jobs', 'get_job', 'next_step', 'record_dispatch', 'submit_ai_output',
     'report_ai_failure', 'retry_job', 'cancel_job', 'record_attempt_cleanup',
     'get_review', 'update_review', 'resolve_flag', 'begin_publication',
+    'claim_session', 'release_session',
   ],
   onboarding_admin_assignments: [
     'list', 'get', 'list_members', 'list_employees', 'add_employee', 'assign', 'grant_retry',
@@ -93,6 +95,8 @@ export interface OnboardingServiceBundle {
   readonly reviews: ReviewService;
   readonly sources: SourceService;
   readonly aiJobs: AiJobService;
+  /** Which browser tab may drive (pump and edit) an AI template job. */
+  readonly aiSessions: AiSessionService;
   readonly aiReview: AiReviewService;
   readonly moduleLearning: ModuleLearningService;
 }
@@ -451,7 +455,27 @@ async function dispatchAdminAi(
   actor: OnboardingActor,
   services: OnboardingServiceBundle,
 ): Promise<Record<string, unknown>> {
+  // Only the tab that owns the job's session may change it; a job without a live owner stays open to all.
+  if (SESSION_ENFORCED_ACTIONS.has(action)) {
+    await services.aiSessions.assertOwner(actor, {
+      jobId: requiredString(args, 'jobId'),
+      sessionToken: optionalString(args, 'sessionToken'),
+    });
+  }
   switch (action) {
+    case 'claim_session': return {
+      ...(await services.aiSessions.claim(actor, {
+        jobId: requiredString(args, 'jobId'),
+        sessionToken: requiredString(args, 'sessionToken'),
+        takeover: args.takeover === true,
+      })),
+    };
+    case 'release_session': return {
+      ...(await services.aiSessions.release(actor, {
+        jobId: requiredString(args, 'jobId'),
+        sessionToken: requiredString(args, 'sessionToken'),
+      })),
+    };
     case 'list_sources': return { sources: await services.sources.listSources(actor) };
     case 'ingest_source': return {
       source: await services.sources.ingestSource(actor, {
@@ -736,6 +760,7 @@ function createDefaultServices(_actor: OnboardingActor): OnboardingServiceBundle
     },
   });
   const aiJobs = createAiJobService(store);
+  const aiSessions = createAiSessionService(store);
   const aiReview = createAiReviewService(store, templates);
   const moduleLearning = createModuleLearningService(
     store,
@@ -766,6 +791,7 @@ function createDefaultServices(_actor: OnboardingActor): OnboardingServiceBundle
     reviews,
     sources,
     aiJobs,
+    aiSessions,
     aiReview,
     moduleLearning,
   };

@@ -2,6 +2,7 @@ import { AI_GENERATION_LIMITS } from '../../../onboarding/ai/limits';
 import type { AiJobRecord, AiProvider } from '../../../onboarding/contracts';
 import type { AiGateway } from './ai-gateway-sandbox';
 import { cancelAndConfirmAttempt } from './ai-attempt-lifecycle';
+import { isSessionTaken } from './ai-session';
 
 export interface AiPumpApi {
   adminAi<T = unknown>(action: string, args: Record<string, unknown>): Promise<T>;
@@ -57,11 +58,11 @@ export interface PumpAiJobOptions {
    */
   readonly questionPollMs?: number;
   /**
-   * A Native question recovery for one module: the pump keeps going while the server hands it
-   * that module's questions (including a busy or transient successor), and returns as soon as it
+   * A Native recovery of one module's lesson or questions: the pump keeps going while the server
+   * hands it that target (including a busy or transient successor), and returns as soon as it
    * hands anything else, which then goes back to the normal provider and deadline.
    */
-  readonly questionRecoveryOf?: { readonly moduleLocalId: string };
+  readonly recoveryOf?: { readonly moduleLocalId: string; readonly target: 'lesson' | 'questions' };
 }
 
 export const AI_PUMP_STALLED = 'AI_PUMP_STALLED';
@@ -328,9 +329,9 @@ export async function pumpAiJob(options: PumpAiJobOptions): Promise<AiJobRecord>
       continue;
     }
     idleSince = undefined;
-    const recovery = options.questionRecoveryOf;
-    if (recovery && (step.moduleTarget !== 'questions' || step.moduleLocalId !== recovery.moduleLocalId)) {
-      // The recovered questions are settled: give the claim back unused, so the next pass sends
+    const recovery = options.recoveryOf;
+    if (recovery && (step.moduleTarget !== recovery.target || step.moduleLocalId !== recovery.moduleLocalId)) {
+      // The recovered lesson or questions are settled: give the claim back unused, so the next pass sends
       // this call with the normal provider and deadline.
       const released = await releaseUnusedGrant(step);
       if (released) progress(released);
@@ -418,6 +419,8 @@ export async function pumpAiJob(options: PumpAiJobOptions): Promise<AiJobRecord>
           transientFailures = 0;
         } catch (error) {
           throwIfAborted(options.signal);
+          // Another tab owns the session now: this tab must not write to the job again.
+          if (isSessionTaken(error)) throw error;
           transientFailures += 1;
           const backoff = Math.min(
             12_000,

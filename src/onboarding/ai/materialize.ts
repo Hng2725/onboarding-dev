@@ -273,11 +273,39 @@ export async function materializeAiTemplate(
     : materializeValidatedTemplate(store, templates, actor, input);
 }
 
+/** Template IDs tried for one job before giving up: each deleted draft uses up one. */
+const MAX_TEMPLATE_IDS_PER_JOB = 20;
+
+/**
+ * A job's draft lives under `stableId('ai-template', room, job)`. A deleted draft is soft-deleted
+ * on the live host and keeps that ID's unique key, so a rebuild moves to the next ID of a chain
+ * derived from the previous one; a live draft found on the way is updated in place.
+ */
 async function materializeValidatedTemplate(
   store: OnboardingStore,
   templates: TemplateService,
   actor: OnboardingActor,
   input: ValidatedMaterializationInput,
+): Promise<AdminTemplateDetail> {
+  const jobId = required(input.jobId, 'Job ID');
+  let templateId = stableId('ai-template', actor.roomId, jobId);
+  for (let attempt = 1; ; attempt += 1) {
+    try {
+      return await materializeInto(store, templates, actor, input, templateId);
+    } catch (error) {
+      // By code: templates.ts imports this module, so its error class cannot be imported back.
+      if ((error as { code?: unknown } | null)?.code !== 'TEMPLATE_ID_TAKEN' || attempt >= MAX_TEMPLATE_IDS_PER_JOB) throw error;
+      templateId = stableId('ai-template', actor.roomId, jobId, templateId);
+    }
+  }
+}
+
+async function materializeInto(
+  store: OnboardingStore,
+  templates: TemplateService,
+  actor: OnboardingActor,
+  input: ValidatedMaterializationInput,
+  templateId: string,
 ): Promise<AdminTemplateDetail> {
   if (actor.access !== 'admin') {
     throw new AiMaterializationError('ADMIN_REQUIRED', 'Admin access is required.');
@@ -293,7 +321,6 @@ async function materializeValidatedTemplate(
   if (input.templateKind === 'advanced' && !input.roleProfile) {
     throw new AiMaterializationError('AI_CONTENT_INVALID', 'Advanced templates require a role profile.');
   }
-  const templateId = stableId('ai-template', actor.roomId, jobId);
   // A revised approval gets fresh content IDs so published versions remain immutable.
   const identityScope = input.approvedJob ? stableId('approval', templateId, approvalFingerprint(input.approvedJob)) : templateId;
   const scoped = (moduleId: string, localId: string) => input.approvedJob ? moduleId + '\u0000' + localId : localId;

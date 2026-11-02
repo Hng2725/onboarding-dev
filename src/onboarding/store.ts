@@ -120,6 +120,16 @@ function recordResult<T extends StoreRecord>(value: unknown, operation: string):
   return malformed(operation);
 }
 
+/**
+ * A create refused by a unique index. The live host answers `E11000 duplicate key …` and keeps a
+ * soft-deleted record's key, so a key that was ever used can never be created again.
+ */
+export function isUniqueViolation(error: unknown): boolean {
+  if (!error || typeof error !== 'object') return false;
+  const value = error as Record<string, unknown>;
+  return value.code === 11000 || /E11000|duplicate key|unique index/i.test(String(value.message ?? error));
+}
+
 function equalityWhere(filter: StoreFilter): StoreRecord[] {
   return Object.entries(filter).map(([field, value]) => ({ field, op: '==', value }));
 }

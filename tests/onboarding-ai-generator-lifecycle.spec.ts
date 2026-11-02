@@ -369,7 +369,7 @@ describe('AI generator lifecycle', () => {
     await act(async () => { view = TestRenderer.create(createElement(AiGeneratorPage, { api: api as never, canGenerateWithAi: true, initialTemplate: { id: review.id, version: review.version }, onClose: () => undefined, onComplete: () => undefined })); });
 
     // An opened AI draft is edited in place, through its own job: no detour to step 3 or the outline.
-    expect(api.adminAi).toHaveBeenCalledWith('get_job', { jobId: 'template-1' });
+    expect(api.adminAi).toHaveBeenCalledWith('get_job', { jobId: 'template-1', sessionToken: expect.any(String) });
     await act(async () => { view.root.findAllByType('button').find((button) => label(button) === 'Chỉnh sửa')!.props.onClick(); });
     expect(activeStepLabel(view)).toBe('Xem lại & xuất bản');
     expect(view.root.findByProps({ 'aria-label': 'Tiêu đề bài học' }).props.value).toBe(job.moduleRuns![0].lessonDraft!.title);
@@ -593,7 +593,7 @@ it('moves to AI tạo nội dung after the server confirms outline approval and 
   expect(activeStepLabel(view)).toBe('Kiểm tra độ phủ');
   expect(api.adminAi.mock.calls.some(([action]) => action === 'next_step')).toBe(false);
   await act(async () => { footerButton(view, 'Tạo template').props.onClick(); });
-  expect(api.adminAi).toHaveBeenCalledWith('approve_outline', { jobId: 'template-1', expectedRevision: 4 });
+  expect(api.adminAi).toHaveBeenCalledWith('approve_outline', { jobId: 'template-1', expectedRevision: 4, sessionToken: expect.any(String) });
   expect(api.adminAi).toHaveBeenCalledWith('next_step', expect.objectContaining({ jobId: 'template-1' }));
   expect(activeStepLabel(view)).toBe('AI tạo nội dung');
   view.unmount(); vi.unstubAllGlobals();
@@ -851,7 +851,7 @@ describe('AI generator reset UI', () => {
 
     await act(async () => { deletion.resolve(); await Promise.resolve(); await Promise.resolve(); });
 
-    expect(api.adminAi).toHaveBeenCalledWith('cancel_job', { jobId: failed.jobId });
+    expect(api.adminAi).toHaveBeenCalledWith('cancel_job', { jobId: failed.jobId, sessionToken: expect.any(String) });
     expect(api.adminTemplates).toHaveBeenCalledWith('delete', { templateId: draft.id, version: draft.version });
     expect(sourceLoads).toBe(2);
     expect(storage.size).toBe(0);

@@ -280,7 +280,7 @@ describe('AI generator shell', () => {
     act(() => policy.props.onChange());
     await act(async () => { buttonByText(view, 'Phân tích tài liệu')!.props.onClick(); });
 
-    expect(api.adminAi).toHaveBeenCalledWith('cancel_job', { jobId: 'template-1' });
+    expect(api.adminAi).toHaveBeenCalledWith('cancel_job', { jobId: 'template-1', sessionToken: expect.any(String) });
     expect(api.adminAi).toHaveBeenCalledWith('start_job', expect.objectContaining({ kind: 'inventory', sourceIds: ['source-1', 'source-2'] }));
     expect(activeStep(view)).toBe('Kiểm tra độ phủ');
     const json = JSON.stringify(view.toJSON());
@@ -288,7 +288,7 @@ describe('AI generator shell', () => {
     expect(json).not.toContain('Module kế hoạch cũ');
 
     await act(async () => { buttonByText(view, 'Hủy job')!.props.onClick(); });
-    expect(api.adminAi).toHaveBeenLastCalledWith('cancel_job', { jobId: 'inventory-2' });
+    expect(api.adminAi).toHaveBeenLastCalledWith('cancel_job', { jobId: 'inventory-2', sessionToken: expect.any(String) });
   });
 
   it('cancels the planned job when the kind changes and plans the new kind on the next analyse', async () => {
@@ -319,7 +319,7 @@ describe('AI generator shell', () => {
     act(() => view.root.findByType('textarea').props.onChange({ target: { value: 'Duyệt đơn\nLập báo cáo' } }));
     await act(async () => { buttonByText(view, 'Phân tích tài liệu')!.props.onClick(); });
 
-    expect(api.adminAi).toHaveBeenCalledWith('cancel_job', { jobId: 'template-1' });
+    expect(api.adminAi).toHaveBeenCalledWith('cancel_job', { jobId: 'template-1', sessionToken: expect.any(String) });
     expect(api.adminAi).toHaveBeenCalledWith('start_job', expect.objectContaining({ kind: 'template', templateKind: 'advanced', inventoryJobId: 'inventory-1' }));
     expect(activeStep(view)).toBe('Kiểm tra độ phủ');
     expect(JSON.stringify(view.toJSON())).not.toContain('Module thông thường');

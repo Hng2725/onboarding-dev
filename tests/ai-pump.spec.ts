@@ -437,6 +437,25 @@ describe('AI browser pump', () => {
     expect(gateway.dispatch).not.toHaveBeenCalled();
   });
 
+  it('stops at once when another tab took the session during a lease heartbeat', async () => {
+    let now = 0;
+    const activeStep = {
+      kind: 'ai_call', callId: 'B-questions', operationId: 'job-1:B-questions',
+      prompt: 'prompt', attemptRef: 'attempt-existing',
+    };
+    // The shape the tool returns: an OnboardingApiError whose code is the service code.
+    const taken = Object.assign(new Error('Phiên tạo template này đang được mở ở tab hoặc máy khác.'), { code: 'SESSION_TAKEN' });
+    const adminAi = vi.fn().mockResolvedValueOnce(activeStep).mockRejectedValueOnce(taken).mockResolvedValue(activeStep);
+    const gateway: AiGateway = { dispatch: vi.fn(), status: vi.fn().mockResolvedValue({ state: 'running' }) };
+    const sleep = vi.fn().mockImplementation(async () => { now += 45_000; });
+
+    await expect(pumpAiJob({
+      api: { adminAi }, gateway, provider: 'sandbox', jobId: 'job-1', workerId: 'tab-a', nowMs: () => now, sleep,
+    })).rejects.toBe(taken);
+    expect(adminAi).toHaveBeenCalledTimes(2);
+    expect(adminAi.mock.calls.some(([action]) => action === 'submit_ai_output' || action === 'report_ai_failure')).toBe(false);
+  });
+
   it('applies the polling timeout to each AI call instead of the whole multi-call job', async () => {
     let now = 0;
     let submitted = 0;
@@ -679,6 +698,19 @@ describe('retrying a transient failure', () => {
     expect(sleep).not.toHaveBeenCalled();
   });
 
+  it('never retries a session another tab took over, in either error shape', async () => {
+    const { sleep } = recordSleep();
+    for (const taken of [
+      Object.assign(new Error('taken'), { code: 'SESSION_TAKEN' }),
+      Object.assign(new Error('taken'), { code: -32602, data: { code: 'SESSION_TAKEN' } }),
+    ]) {
+      const run = vi.fn().mockRejectedValue(taken);
+      await expect(withTransientRetry({ run, sleep })).rejects.toBe(taken);
+      expect(run).toHaveBeenCalledTimes(1);
+    }
+    expect(sleep).not.toHaveBeenCalled();
+  });
+
   it('stops retrying once its run was superseded (pause, reset or close)', async () => {
     let active = true;
     const sleep = vi.fn(async () => { active = false; });
@@ -826,7 +858,7 @@ describe('a pump the server keeps waiting', () => {
     };
     await expect(pumpAiJob({
       api: { adminAi }, gateway: native, provider: 'native_chat', jobId: 'job-1', workerId: 'tab-a',
-      questionRecoveryOf: { moduleLocalId: 'm1' }, questionPollMs: 90_000, sleep: async () => undefined,
+      recoveryOf: { moduleLocalId: 'm1', target: 'questions' }, questionPollMs: 90_000, sleep: async () => undefined,
     })).resolves.toBe(handedBack);
     // Both question attempts ran on Native inside the one recovery; the lesson was never dispatched.
     expect(native.dispatch).toHaveBeenCalledTimes(2);
@@ -837,6 +869,34 @@ describe('a pump the server keeps waiting', () => {
       jobId: 'job-1', workerId: 'tab-a', callId: 'module-6', kind: 'failed', providerErrorCode: 'DISPATCH_NOT_STARTED',
     });
     expect(adminAi.mock.calls.some(([action, args]) => action === 'record_dispatch' && (args as { callId?: string }).callId === 'module-6')).toBe(false);
+  });
+
+  it('keeps a Native lesson recovery on that lesson and hands the same module questions back unused', async () => {
+    const running = (updatedAt: string) => ({ jobId: 'job-1', status: 'running', calls: [], updatedAt });
+    const steps = [
+      { kind: 'ai_call', callId: 'module-7', operationId: 'job-1:module-7', prompt: 'p', moduleTarget: 'lesson', moduleLocalId: 'm1' },
+      { kind: 'ai_call', callId: 'module-8', operationId: 'job-1:module-8', prompt: 'p', moduleTarget: 'questions', moduleLocalId: 'm1' },
+    ];
+    const handedBack = running('released');
+    const adminAi = vi.fn(async (action: string, args: Record<string, unknown>) => {
+      if (action === 'next_step') return steps.shift();
+      if (action === 'report_ai_failure' && args.providerErrorCode === 'DISPATCH_NOT_STARTED') return handedBack;
+      return running(action + ':' + String(args.callId));
+    });
+    const native: AiGateway = {
+      dispatch: vi.fn(async () => ({ attemptRef: 'native-chat:s:lesson' })),
+      status: vi.fn(async () => ({ state: 'completed' as const, text: '{}' })),
+    };
+    await expect(pumpAiJob({
+      api: { adminAi }, gateway: native, provider: 'native_chat', jobId: 'job-1', workerId: 'tab-a',
+      recoveryOf: { moduleLocalId: 'm1', target: 'lesson' }, sleep: async () => undefined,
+    })).resolves.toBe(handedBack);
+    // The lesson ran on Native; its questions go back to the normal provider.
+    expect(native.dispatch).toHaveBeenCalledTimes(1);
+    expect(adminAi).toHaveBeenCalledWith('submit_ai_output', expect.objectContaining({ callId: 'module-7' }));
+    expect(adminAi).toHaveBeenLastCalledWith('report_ai_failure', {
+      jobId: 'job-1', workerId: 'tab-a', callId: 'module-8', kind: 'failed', providerErrorCode: 'DISPATCH_NOT_STARTED',
+    });
   });
 
   it('applies the question deadline only to a Native questions call, never to a lesson in the same loop', async () => {

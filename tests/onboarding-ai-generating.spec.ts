@@ -340,7 +340,7 @@ describe('AI tạo nội dung in the generator', () => {
     const view = await renderPage(api);
     expect(activeStep(view)).toBe('AI tạo nội dung');
     expect(actions(api).filter((action) => action === 'enable_autopilot')).toHaveLength(1);
-    expect(api.adminAi).toHaveBeenCalledWith('enable_autopilot', { jobId: 'template-1' });
+    expect(api.adminAi).toHaveBeenCalledWith('enable_autopilot', { jobId: 'template-1', sessionToken: expect.any(String) });
     expect(actions(api).indexOf('enable_autopilot')).toBeLessThan(actions(api).indexOf('next_step'));
     expect(rows(view)).toHaveLength(2);
     expect(view.root.findAllByType('button').filter((button) => text(button).includes('Duyệt'))).toHaveLength(0);
@@ -388,7 +388,7 @@ describe('AI tạo nội dung in the generator', () => {
     expect(chips.map(text)).toEqual(['Bài học ✓', 'Cần thử lại']);
     expect(chips[1].props.className).toBe('ai-chip error');
     await act(async () => { buttonsByText(rows(view)[1], 'Thử lại')[0].props.onClick(); });
-    expect(api.adminAi).toHaveBeenCalledWith('retry_module', { jobId: 'template-1', moduleLocalId: 'm1', target: 'questions', expectedVersion: 2 });
+    expect(api.adminAi).toHaveBeenCalledWith('retry_module', { jobId: 'template-1', moduleLocalId: 'm1', target: 'questions', expectedVersion: 2, sessionToken: expect.any(String) });
     expect(actions(api).lastIndexOf('next_step')).toBeGreaterThan(actions(api).indexOf('retry_module'));
   });
 
@@ -423,7 +423,7 @@ describe('AI tạo nội dung in the generator', () => {
     expect(text(banner)).toContain('AI xử lý quá thời gian. Hãy thử lại job.');
     expect(allText(view)).not.toContain('Timed out.');
     await act(async () => { buttonsByText(banner, 'Thử lại')[0].props.onClick(); });
-    expect(api.adminAi).toHaveBeenCalledWith('retry_job', { jobId: 'template-1' });
+    expect(api.adminAi).toHaveBeenCalledWith('retry_job', { jobId: 'template-1', sessionToken: expect.any(String) });
     expect(actions(api).lastIndexOf('next_step')).toBeGreaterThan(actions(api).indexOf('retry_job'));
     expect(view.root.findAll((node) => String(node.props.className ?? '').startsWith('ai-generating-banner error'))).toHaveLength(0);
   });
@@ -442,7 +442,7 @@ describe('AI tạo nội dung in the generator', () => {
     expect(pause[0].findAllByType(PauseCircleOutlined)).toHaveLength(1);
     expect(pause[0].props.disabled).toBe(false);
     await act(async () => { pause[0].props.onClick(); });
-    expect(api.adminAi).toHaveBeenCalledWith('pause_autopilot', { jobId: 'template-1' });
+    expect(api.adminAi).toHaveBeenCalledWith('pause_autopilot', { jobId: 'template-1', sessionToken: expect.any(String) });
     expect(activeStep(view)).toBe('Kiểm tra độ phủ');
     await act(async () => { step.resolve({ kind: 'awaiting_admin', job }); await Promise.resolve(); });
     expect(activeStep(view)).toBe('Kiểm tra độ phủ');
@@ -567,7 +567,7 @@ describe('AI tạo nội dung in the generator', () => {
     });
     const view = await renderPage(api);
     expect(actions(api).filter((action) => action === 'next_step')).toHaveLength(1);
-    expect(api.adminAi).toHaveBeenCalledWith('get_job', { jobId: 'template-1' });
+    expect(api.adminAi).toHaveBeenCalledWith('get_job', { jobId: 'template-1', sessionToken: expect.any(String) });
     expect(view.root.findAll((node) => String(node.props.className ?? '').startsWith('ai-generating-banner'))).toHaveLength(0);
     expect(activeStep(view)).toBe('Xem lại & xuất bản');
   });

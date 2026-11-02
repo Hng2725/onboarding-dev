@@ -386,7 +386,7 @@ describe('Kiểm tra độ phủ in the generator', () => {
     const view = await renderPage(api);
     expect(footerPrimary(view).props.disabled).toBe(false);
     act(() => { footerPrimary(view).props.onClick(); });
-    expect(api.adminAi).toHaveBeenCalledWith('approve_outline', { jobId: 'template-1', expectedRevision: 3 });
+    expect(api.adminAi).toHaveBeenCalledWith('approve_outline', { jobId: 'template-1', expectedRevision: 3, sessionToken: expect.any(String) });
     expect(activeStep(view)).toBe('Kiểm tra độ phủ');
     expect(text(footerPrimary(view))).toBe('Đang bắt đầu…');
     expect(footerPrimary(view).props.disabled).toBe(true);
@@ -432,7 +432,7 @@ describe('Kiểm tra độ phủ in the generator', () => {
     });
     expect(host.app.uploadFile).toHaveBeenCalledWith(expect.objectContaining({ fileName: 'Thử việc.pdf', folderId: 'documents' }));
     expect(api.adminAi).toHaveBeenCalledWith('ingest_source', expect.objectContaining({ fileName: 'Thử việc.pdf', fileId: 'file-9' }));
-    expect(api.adminAi).toHaveBeenCalledWith('supplement_module_document', { jobId: 'template-1', expectedRevision: 3, moduleLocalId: 'm4', sourceId: 'source-9' });
+    expect(api.adminAi).toHaveBeenCalledWith('supplement_module_document', { jobId: 'template-1', expectedRevision: 3, moduleLocalId: 'm4', sourceId: 'source-9', sessionToken: expect.any(String) });
     expect(api.adminAi).toHaveBeenCalledWith('next_step', expect.objectContaining({ jobId: 'template-1' }));
     expect(activeStep(view)).toBe('Kiểm tra độ phủ');
   });
@@ -443,7 +443,7 @@ describe('Kiểm tra độ phủ in the generator', () => {
     const api = apiFor(job, { set_coverage_override: () => ({ job }) });
     const view = await renderPage(api);
     await act(async () => { buttonByText(rows(view)[4], 'Vẫn dùng tài liệu hiện có').props.onClick(); });
-    expect(api.adminAi).toHaveBeenCalledWith('set_coverage_override', { jobId: 'template-1', expectedRevision: 3, moduleLocalId: 'm4', override: true });
+    expect(api.adminAi).toHaveBeenCalledWith('set_coverage_override', { jobId: 'template-1', expectedRevision: 3, moduleLocalId: 'm4', override: true, sessionToken: expect.any(String) });
     expect(api.adminAi.mock.calls.some(([action]) => action === 'update_outline')).toBe(false);
   });
 
@@ -459,7 +459,7 @@ describe('Kiểm tra độ phủ in the generator', () => {
     const form = view.root.findByProps({ 'aria-label': 'Thêm module' });
     act(() => form.findByProps({ 'aria-label': 'Tên module mới' }).props.onChange({ target: { value: 'Mẹo sử dụng' } }));
     await act(async () => { buttonByText(form, 'Thêm vào lộ trình').props.onClick(); });
-    expect(api.adminAi).toHaveBeenCalledWith('add_outline_module', { jobId: 'template-1', expectedRevision: 3, title: 'Mẹo sử dụng', description: '' });
+    expect(api.adminAi).toHaveBeenCalledWith('add_outline_module', { jobId: 'template-1', expectedRevision: 3, title: 'Mẹo sử dụng', description: '', sessionToken: expect.any(String) });
     expect(api.adminAi).toHaveBeenCalledWith('next_step', expect.objectContaining({ jobId: 'template-1' }));
   });
 
@@ -724,7 +724,7 @@ describe('retrying a skipped supplement', () => {
     views.push(view);
     expect(activeStep(view)).toBe('Kiểm tra độ phủ');
     await act(async () => { buttonByText(rows(view)[4], 'Thử lại').props.onClick(); });
-    expect(api.adminAi).toHaveBeenCalledWith('supplement_module_document', { jobId: 'template-1', expectedRevision: 3, moduleLocalId: 'm4', sourceId: 'source-9' });
+    expect(api.adminAi).toHaveBeenCalledWith('supplement_module_document', { jobId: 'template-1', expectedRevision: 3, moduleLocalId: 'm4', sourceId: 'source-9', sessionToken: expect.any(String) });
     expect(api.adminAi).toHaveBeenCalledWith('next_step', expect.objectContaining({ jobId: 'template-1' }));
   });
 });

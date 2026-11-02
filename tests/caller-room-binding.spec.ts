@@ -46,6 +46,7 @@ function unreachableServices(): OnboardingServiceBundle {
       recordDispatch: unreachable, submitAiOutput: unreachable, reportAiFailure: unreachable,
       retryJob: unreachable, cancelJob: unreachable, recordAttemptCleanup: unreachable,
     },
+    aiSessions: { claim: unreachable, release: unreachable, assertOwner: unreachable },
     aiReview: {
       getReview: unreachable, updateReview: unreachable, resolveFlag: unreachable,
     },
