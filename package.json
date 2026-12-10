@@ -53,7 +53,7 @@
     "@privos_ai/app-server": "^0.11.1",
     "dotenv": "^17.3.1",
     "tsx": "^4.0.0",
-    "ws": "^8.21.0"
+    "ws": "^8.23.2"
   },
   "devDependencies": {
     "@privos_ai/app-react": "^0.6.0",
